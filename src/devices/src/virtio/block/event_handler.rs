@@ -18,10 +18,18 @@ impl Block {
         if let Err(e) = ops.add(Events::new(&self.rate_limiter, EventSet::IN)) {
             error!("Failed to register ratelimiter event: {}", e);
         }
-        if let FileEngine::Async(engine) = self.disk.file_engine() {
-            if let Err(e) = ops.add(Events::new(engine.completion_evt(), EventSet::IN)) {
-                error!("Failed to register IO engine completion event: {}", e);
+        match self.disk.file_engine() {
+            FileEngine::Async(engine) => {
+                if let Err(e) = ops.add(Events::new(engine.completion_evt(), EventSet::IN)) {
+                    error!("Failed to register IO engine completion event: {}", e);
+                }
             }
+            FileEngine::Oasis(engine) => {
+                if let Err(e) = ops.add(Events::new(engine.completion_evt(), EventSet::IN)) {
+                    error!("Failed to register IO engine completion event: {}", e);
+                }
+            }
+            FileEngine::Sync(_) => {}
         }
     }
 
@@ -66,6 +74,7 @@ impl MutEventSubscriber for Block {
             let activate_fd = self.activate_evt.as_raw_fd();
             let maybe_completion_fd = match self.disk.file_engine() {
                 FileEngine::Async(engine) => Some(engine.completion_evt().as_raw_fd()),
+                FileEngine::Oasis(engine) => Some(engine.completion_evt().as_raw_fd()),
                 FileEngine::Sync(_) => None,
             };
 
@@ -74,7 +83,7 @@ impl MutEventSubscriber for Block {
                 _ if queue_evt == source => self.process_queue_event(),
                 _ if rate_limiter_evt == source => self.process_rate_limiter_event(),
                 _ if activate_fd == source => self.process_activate_event(ops),
-                _ if maybe_completion_fd == Some(source) => self.process_async_completion_event(),
+                _ if maybe_completion_fd == Some(source) => self.process_completion_event(),
                 _ => warn!("Block: Spurious event received: {:?}", source),
             }
         } else {

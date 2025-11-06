@@ -51,6 +51,7 @@ impl From<CacheTypeState> for CacheType {
 pub enum FileEngineTypeState {
     Sync,
     Async,
+    Oasis,
 }
 
 impl From<FileEngineType> for FileEngineTypeState {
@@ -58,6 +59,7 @@ impl From<FileEngineType> for FileEngineTypeState {
         match file_engine_type {
             FileEngineType::Sync => FileEngineTypeState::Sync,
             FileEngineType::Async => FileEngineTypeState::Async,
+            FileEngineType::Oasis => FileEngineTypeState::Oasis,
         }
     }
 }
@@ -67,6 +69,7 @@ impl From<FileEngineTypeState> for FileEngineType {
         match file_engine_type_state {
             FileEngineTypeState::Sync => FileEngineType::Sync,
             FileEngineTypeState::Async => FileEngineType::Async,
+            FileEngineTypeState::Oasis => FileEngineType::Oasis,
         }
     }
 }

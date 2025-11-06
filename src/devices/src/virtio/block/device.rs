@@ -58,6 +58,8 @@ pub enum FileEngineType {
     Async,
     /// Use a Sync engine, based on blocking system calls.
     Sync,
+    /// Use an Oasis engine, with busy polling thread.
+    Oasis,
 }
 
 impl Default for FileEngineType {
@@ -222,6 +224,10 @@ macro_rules! unwrap_async_file_engine_or_return {
         match $file_engine {
             FileEngine::Async(engine) => engine,
             FileEngine::Sync(_) => {
+                error!("The block device doesn't use an async IO engine");
+                return;
+            }
+            FileEngine::Oasis(_) => {
                 error!("The block device doesn't use an async IO engine");
                 return;
             }
@@ -431,7 +437,49 @@ impl Block {
         }
     }
 
-    pub fn process_async_completion_event(&mut self) {
+    fn process_oasis_completions(&mut self) {
+        let engine = match self.disk.file_engine_mut() {
+            FileEngine::Oasis(engine) => engine,
+            _ => return,
+        };
+
+        // This is safe since we checked in the event handler that the device is activated.
+        let mem = self.device_state.mem().unwrap();
+        let queue = &mut self.queues[0];
+
+        loop {
+            match engine.pop() {
+                Err(error) => {
+                    error!("Failed to read completed Oasis entry: {:?}", error);
+                    break;
+                }
+                Ok(None) => break,
+                Ok(Some((user_data, count))) => {
+                    let finished = user_data.finish(mem, Ok(count));
+
+                    Self::add_used_descriptor(
+                        queue,
+                        finished.desc_idx,
+                        finished.num_bytes_to_mem,
+                        mem,
+                        &self.irq_trigger,
+                    );
+                }
+            }
+        }
+    }
+
+    pub fn process_completion_event(&mut self) {
+        match self.disk.file_engine_mut() {
+            FileEngine::Async(_) => self.process_async_completion_event(),
+            FileEngine::Oasis(_) => self.process_oasis_completion_event(),
+            FileEngine::Sync(_) => {
+                error!("Received completion event for Sync engine, which should not happen");
+            }
+        }
+    }
+
+    fn process_async_completion_event(&mut self) {
         let engine = unwrap_async_file_engine_or_return!(&mut self.disk.file_engine);
 
         if let Err(e) = engine.completion_evt().read() {
@@ -440,6 +488,28 @@ impl Block {
         }
 
         self.process_async_completion_queue();
+
+        if self.is_io_engine_throttled {
+            self.is_io_engine_throttled = false;
+            self.process_queue(0);
+        }
+    }
+
+    fn process_oasis_completion_event(&mut self) {
+        let engine = match self.disk.file_engine_mut() {
+            FileEngine::Oasis(engine) => engine,
+            _ => {
+                error!("Expected Oasis engine but got different type");
+                return;
+            }
+        };
+
+        if let Err(e) = engine.completion_evt().read() {
+            error!("Failed to get Oasis completion event: {:?}", e);
+            return;
+        }
+
+        self.process_oasis_completions();
 
         if self.is_io_engine_throttled {
             self.is_io_engine_throttled = false;
@@ -509,6 +579,7 @@ impl Block {
         match self.disk.file_engine() {
             FileEngine::Sync(_) => FileEngineType::Sync,
             FileEngine::Async(_) => FileEngineType::Async,
+            FileEngine::Oasis(_) => FileEngineType::Oasis,
         }
     }
 

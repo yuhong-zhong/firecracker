@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 pub mod async_io;
+pub mod oasis_io;
 pub mod sync_io;
 
 use std::fs::File;
 
 pub use self::async_io::AsyncFileEngine;
+pub use self::oasis_io::OasisFileEngine;
 pub use self::sync_io::SyncFileEngine;
 use crate::virtio::block::device::FileEngineType;
 
@@ -28,6 +30,7 @@ pub enum FileEngineOk<T> {
 pub enum Error {
     Sync(sync_io::Error),
     Async(async_io::Error),
+    Oasis(oasis_io::Error),
     UnsupportedEngine(FileEngineType),
     GetKernelVersion(utils::kernel_version::Error),
 }
@@ -51,9 +54,10 @@ pub enum FileEngine<T> {
     #[allow(unused)]
     Async(AsyncFileEngine<T>),
     Sync(SyncFileEngine),
+    Oasis(OasisFileEngine<T>),
 }
 
-impl<T> FileEngine<T> {
+impl<T: Send + 'static> FileEngine<T> {
     pub fn from_file(file: File, engine_type: FileEngineType) -> Result<FileEngine<T>, Error> {
         if !engine_type
             .is_supported()
@@ -66,6 +70,9 @@ impl<T> FileEngine<T> {
                 AsyncFileEngine::from_file(file).map_err(Error::Async)?,
             )),
             FileEngineType::Sync => Ok(FileEngine::Sync(SyncFileEngine::from_file(file))),
+            FileEngineType::Oasis => Ok(FileEngine::Oasis(
+                OasisFileEngine::from_file(file).map_err(Error::Oasis)?,
+            )),
         }
     }
 
@@ -74,6 +81,7 @@ impl<T> FileEngine<T> {
         match self {
             FileEngine::Async(engine) => engine.file(),
             FileEngine::Sync(engine) => engine.file(),
+            FileEngine::Oasis(engine) => engine.file(),
         }
     }
 
@@ -102,6 +110,15 @@ impl<T> FileEngine<T> {
                     error: Error::Sync(e),
                 }),
             },
+            FileEngine::Oasis(engine) => {
+                match engine.push_read(offset, mem, addr, count, user_data) {
+                    Ok(_) => Ok(FileEngineOk::Submitted),
+                    Err(e) => Err(UserDataError {
+                        user_data: e.user_data,
+                        error: Error::Oasis(e.error),
+                    }),
+                }
+            }
         }
     }
 
@@ -130,6 +147,15 @@ impl<T> FileEngine<T> {
                     error: Error::Sync(e),
                 }),
             },
+            FileEngine::Oasis(engine) => {
+                match engine.push_write(offset, mem, addr, count, user_data) {
+                    Ok(_) => Ok(FileEngineOk::Submitted),
+                    Err(e) => Err(UserDataError {
+                        user_data: e.user_data,
+                        error: Error::Oasis(e.error),
+                    }),
+                }
+            }
         }
     }
 
@@ -152,6 +178,13 @@ impl<T> FileEngine<T> {
                     error: Error::Sync(e),
                 }),
             },
+            FileEngine::Oasis(engine) => match engine.push_flush(user_data) {
+                Ok(_) => Ok(FileEngineOk::Submitted),
+                Err(e) => Err(UserDataError {
+                    user_data: e.user_data,
+                    error: Error::Oasis(e.error),
+                }),
+            },
         }
     }
 
@@ -159,6 +192,7 @@ impl<T> FileEngine<T> {
         match self {
             FileEngine::Async(engine) => engine.drain(discard).map_err(Error::Async),
             FileEngine::Sync(_engine) => Ok(()),
+            FileEngine::Oasis(engine) => engine.drain(discard).map_err(Error::Oasis),
         }
     }
 
@@ -166,6 +200,7 @@ impl<T> FileEngine<T> {
         match self {
             FileEngine::Async(engine) => engine.drain_and_flush(discard).map_err(Error::Async),
             FileEngine::Sync(engine) => engine.flush().map_err(Error::Sync),
+            FileEngine::Oasis(engine) => engine.drain_and_flush(discard).map_err(Error::Oasis),
         }
     }
 }
